@@ -29,6 +29,7 @@ Conference Room              Remote Participants
    Signaling Server
    (Socket.IO + PeerJS)
 ```
+<img width="431" height="271" alt="diagram_p2p drawio" src="https://github.com/user-attachments/assets/4d8b80be-06a5-4d9c-bece-94321072eb12" />
 
 **[INSERT DIAGRAM: system-architecture-simple.png]**
 
