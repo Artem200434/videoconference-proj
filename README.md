@@ -7,7 +7,7 @@
 
 ## Overview
 
-This system connects 4 PCs in a conference room (Bratislava) with up to 3 remote participants using WebRTC peer-to-peer technology.
+This system connects 4 PCs in a conference room with up to 3 remote participants using WebRTC peer-to-peer technology.
 
 ### System Components
 
