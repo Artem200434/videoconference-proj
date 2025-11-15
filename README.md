@@ -2,7 +2,7 @@
 
 **Open-source WebRTC-based video conferencing solution for connecting a physical conference room with remote participants.**
 
-# Conference room setup showing 4 monitors/screens arranged on wall
+**Conference room setup showing 4 monitors/screens arranged on wall**
 ![conference-room-setup](https://github.com/user-attachments/assets/9ffbee7b-af72-4e2a-9a31-3dd72e6e3c76)
 
 ## Overview
