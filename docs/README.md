@@ -19,15 +19,25 @@ This system connects 4 PCs in a conference room with up to 3 remote participants
 ### Architecture Diagram
 ```
 Conference Room              Remote Participants
-┌─────────────────┐         ┌──────────────┐
-│ PC #1 (Camera)  │◄───────►│ Remote 1     │
-│ PC #2 (Camera)  │◄───────►│ Remote 2     │
-│ PC #3 (Camera)  │◄───────►│ Remote 3     │
-│ PC #4 (Display) │         └──────────────┘
-└─────────────────┘
-        │
-   Signaling Server
-   (Socket.IO + PeerJS)
+┌─────────────┐               ┌─────────────┐
+│ Terminal 1  │◄──────P2P────►│  Remote 1   │
+│ (Pos 1)     │               └──────┬──────┘
+└─────────────┘                      │
+       │ Mesh                        
+┌─────────────┐                      │
+│ Terminal 2  │◄──────P2P────►┌─────┴──────┐
+│ (Pos 2)     │               │  Remote 2   │
+└─────────────┘               └──────┬──────┘
+       │ Mesh                        
+┌─────────────┐                      │
+│ Terminal 3  │◄──────P2P────►┌─────┴──────┐
+│ (Pos 3)     │               │  Remote 3   │
+└─────────────┘               └─────────────┘
+
+┌─────────────┐
+│ Display     │  ◄─── Receives ALL screen shares
+│ (Pos 4)     │      (No camera/mic)
+└─────────────┘
 ```
 
 **[INSERT DIAGRAM: system-architecture-simple.png]**
@@ -38,7 +48,7 @@ Conference Room              Remote Participants
 ```bash
 # Clone repository
 git clone 
-cd video-conference-system
+cd videoconference-proj
 
 # Install server
 cd server
@@ -65,11 +75,11 @@ cd client
 npm start
 ```
 
-Client opens at: `http://localhost:8080`
+Client opens at: `http://localhost:3000`
 
 ### 4. Test Locally
 
-1. Open multiple browser tabs at `http://localhost:8080`
+1. Open multiple browser tabs at `http://localhost:3000`
 2. Each tab: Enter username + same Room ID
 3. Click "Join Room"
 4. Allow camera/microphone permissions

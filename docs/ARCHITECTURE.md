@@ -2,7 +2,7 @@
 
 ## Overview
 
-The system uses a **three-tier architecture** with clear separation between UI, business logic, and communication layers.
+The system uses a three-tier architecture with clear separation between UI, business logic, and communication layers.
 ```
 ┌─────────────────────────────────────────────┐
 │            CLIENT (React)                   │
@@ -27,125 +27,181 @@ The system uses a **three-tier architecture** with clear separation between UI, 
 └─────────────────────────────────────────────┘
 ```
 
-![Three-Tier Architecture](./images/three-tier-architecture.png)
-
 ## Why Two Ports?
 
-**Problem**: PeerJS and Socket.IO conflict on WebSocket upgrade when using same port.
+**Problem:** PeerJS and Socket.IO conflict on WebSocket upgrade when using same port.
 
-**Solution**: Separate servers:
-- **Port 3001**: Socket.IO (room management, user presence)
-- **Port 3002**: PeerJS (WebRTC signaling)
+**Solution:** Separate servers:
+- **Port 3001:** Socket.IO (room management, user presence, position allocation)
+- **Port 3002:** PeerJS (WebRTC signaling)
+
+## Room Position System
+
+### 4 Fixed Positions
+
+Each room supports exactly 4 positions:
+- **Positions 1-3:** Conference room terminals (video participants with camera/mic)
+- **Position 4:** Screen share display (dedicated screen sharing viewer)
+
+**Conference Room Layout:**
+```
+┌─────────────────────────────────────┐
+│  Terminal 1    Terminal 2           │
+│  (Position 1)  (Position 2)         │
+│                                     │
+│  Terminal 3    Display              │
+│  (Position 3)  (Position 4)         │
+│                Screen Share Only    │
+└─────────────────────────────────────┘
+```
+
+### Position Selection Flow
+```
+User                  PositionSelector         Server
+│                        │                      │
+├─Enter Room ID─────────►│                      │
+│                        ├─get-available───────►│
+│                        │  -positions          │
+│                        │◄─available-positions─┤
+│◄─Show Available Slots──┤  [1,2,3,4]          │
+│                        │                      │
+├─Select Position 2─────►│                      │
+│                        ├─join-room───────────►│
+│                        │  (roomId, userId, 2) │
+│                        │                      │
+│◄─Join Success──────────┴──────────────────────┤
+```
+
+### Position States
+
+**Server-side (roomHandlers.ts):**
+- Tracks available positions per room
+- Validates position availability before join
+- Rejects duplicate position selections
+- Returns position to available pool when user leaves
+
+**Client-side (PositionSelector.tsx):**
+- Queries available positions before joining
+- Shows visual grid (4 positions)
+- Marks taken positions as unavailable
+- Confirms selection before joining
 
 ## Connection Topology
 
 ### WebRTC P2P Mesh
 ```
-Conference Room                Remote Participants
+Conference Room              Remote Participants
 ┌─────────────┐               ┌─────────────┐
-│   PC #1     │◄──────P2P────►│  Remote 1   │
+│ Terminal 1  │◄──────P2P────►│  Remote 1   │
+│ (Pos 1)     │               └──────┬──────┘
+└─────────────┘                      │
+       │ Mesh                        
+┌─────────────┐                      │
+│ Terminal 2  │◄──────P2P────►┌─────┴──────┐
+│ (Pos 2)     │               │  Remote 2   │
 └─────────────┘               └──────┬──────┘
-                                     │
-┌─────────────┐                      │ Mesh
-│   PC #2     │◄──────P2P────►┌─────┴──────┐
-└─────────────┘               │  Remote 2   │
-                              └──────┬──────┘
-┌─────────────┐                      │ Mesh
-│   PC #3     │◄──────P2P────►┌─────┴──────┐
-└─────────────┘               │  Remote 3   │
-                              └─────────────┘
+       │ Mesh                        
+┌─────────────┐                      │
+│ Terminal 3  │◄──────P2P────►┌─────┴──────┐
+│ (Pos 3)     │               │  Remote 3   │
+└─────────────┘               └─────────────┘
+
 ┌─────────────┐
-│ PC #4 (Display) │  Receives screen share
+│ Display     │  ◄─── Receives ALL screen shares
+│ (Pos 4)     │      (No camera/mic)
 └─────────────┘
 ```
-
-![WebRTC Topology](./images/webrtc-topology.png)
 
 ### Connection Count
 
 For 3 terminals + 3 remote participants:
-
-1. **Terminal ↔ Remote**: 3 P2P pairs
-2. **Remote ↔ Remote**: 3 mesh pairs
-
-**Total**: 6 WebRTC connections
+- Terminal ↔ Remote: 3 × 3 = 9 P2P pairs
+- Terminal ↔ Terminal: 3 mesh pairs
+- Remote ↔ Remote: 3 mesh pairs
+- **Total: 15 WebRTC connections**
 
 ## Data Flow
 
 ### 1. Signaling (Socket.IO)
 
-Socket.IO handles **metadata only** - room state, presence, coordination.
+Socket.IO handles metadata only - room state, presence, position coordination.
 ```
 User A              Server              User B
-  │                   │                   │
-  ├─join-room────────►│                   │
-  │                   ├─user-joined──────►│
-  │◄─get-room-users──┤                   │
-  │                   │                   │
+│                   │                   │
+├─join-room────────►│                   │
+│ (roomId, userId,  │                   │
+│  position)        │                   │
+│                   ├─user-joined──────►│
+│                   │ (userId, position)│
+│◄─get-room-users──┤                   │
+│ [{userId,position}]                   │
 ```
-
-![Signaling Flow](./images/signaling-flow.png)
 
 **Key Events:**
 
 | Event | Direction | Purpose |
 |-------|-----------|---------|
-| `join-room` | Client → Server | Join room |
-| `user-joined` | Server → Clients | New user notification |
-| `user-left` | Server → Clients | User exit notification |
-| `start-screen-share` | Client → Server | Initiate sharing |
-| `screen-share-started` | Server → Clients | Broadcast sharing |
+| get-available-positions | Client → Server | Query free positions |
+| available-positions | Server → Client | Return available positions |
+| join-room | Client → Server | Join room at specific position |
+| user-joined | Server → Clients | New user notification with position |
+| user-left | Server → Clients | User exit notification |
+| room-full | Server → Client | Room at capacity (4/4) |
+| position-taken | Server → Client | Position already occupied |
+| start-screen-share | Client → Server | Initiate screen sharing |
+| screen-share-started | Server → Clients | Broadcast screen sharing |
+| screen-share-stopped | Server → Clients | Screen sharing ended |
 
 ### 2. Media (WebRTC)
 
-WebRTC handles **actual media** - video/audio streams flow peer-to-peer.
+WebRTC handles actual media - video/audio streams flow peer-to-peer.
 ```
 User A                              User B
-  │                                   │
-  ├─call(userId, stream)─────────────►│
-  │                                   ├─answer(stream)
-  │◄──────on('stream')────────────────┤
+│                                   │
+├─call(userId, stream, 'camera')───►│
+│                                   ├─answer(stream)
+│◄──────on('stream')────────────────┤
 ```
 
-![Media Flow](./images/media-flow.png)
-
 **Stream Types:**
-
-1. **Camera Stream** - Bidirectional (getUserMedia)
-2. **Screen Stream** - Unidirectional (getDisplayMedia)
+- **Camera Stream** - Bidirectional (getUserMedia) - Positions 1-3 only
+- **Screen Stream** - Unidirectional (getDisplayMedia) - All positions
 
 ## Redux State Structure
-```typescript
+```javascript
 {
-  room: {
-    roomId: string | null,
-    userId: string | null,
-    users: {
-      [userId: string]: {
-        id: string,
-        cameraStream: MediaStream | null,
-        screenStream: MediaStream | null
-      }
+    room: {
+        roomId: string | null,
+            userId: string | null,
+            selectedPosition: number | null,  // ← NEW: 1-4
+            users: {
+            [userId: string]: {
+                id: string,
+                    position: number,              // ← NEW: User's position
+                    cameraStream: MediaStream | null,
+                    screenStream: MediaStream | null
+            }
+        },
+        isJoined: boolean,
+            error: string | null              // ← NEW: Room full/position taken errors
     },
-    isJoined: boolean
-  },
 
-  media: {
-    localStream: MediaStream | null,
-    isCameraOn: boolean,
-    isMicOn: boolean
-  },
+    media: {
+        localStream: MediaStream | null,
+            isCameraOn: boolean,
+            isMicOn: boolean
+    },
 
-  screen: {
-    localScreenStream: MediaStream | null,
-    isSharing: boolean,
-    sharingUserId: string | null
-  },
+    screen: {
+        localScreenStream: MediaStream | null,
+            isSharing: boolean,
+            sharingUserId: string | null
+    },
 
-  ui: {
-    fullscreenUserId: string | null,
-    fullscreenStream: MediaStream | null
-  }
+    ui: {
+        fullscreenUserId: string | null,
+            fullscreenStream: MediaStream | null
+    }
 }
 ```
 
@@ -154,54 +210,90 @@ User A                              User B
 ### Hierarchy
 ```
 App (Container)
-├── VideoGrid
+├── PositionSelector (Modal)         ← NEW: Pre-join position selection
+├── ParticipantsList                 ← NEW: Sidebar with user list
+├── VideoGrid                        ← Positions 1-3 only
 │   ├── VideoTile (Local camera)
 │   ├── VideoTile (Local screen)
 │   ├── VideoTile (Remote 1 camera)
 │   └── VideoTile (Remote 1 screen)
-├── Controls
+├── ScreenShareOnlyGrid              ← NEW: Position 4 only
+│   ├── Screen Share 1
+│   ├── Screen Share 2
+│   └── Screen Share N
+├── Controls                         ← Positions 1-3 only
 │   ├── CameraButton
 │   ├── MicButton
 │   ├── ScreenShareButton
 │   └── LeaveButton
+├── LeaveButton (Simple)             ← Position 4 only
 └── FullscreenVideo (Overlay)
 ```
 
-![Component Hierarchy](./images/component-hierarchy.png)
+### PositionSelector Component
 
-### Grid Layout Algorithm
-```typescript
-const gridColumns = Math.ceil(Math.sqrt(totalVideos));
-```
+**Purpose:** Pre-join position selection to avoid conflicts
 
-Examples:
-- 1-4 videos → 2×2 grid
-- 5-9 videos → 3×3 grid
-- 10-16 videos → 4×4 grid
+**Features:**
+- Queries server for available positions
+- Visual grid showing all 4 positions
+- Real-time availability status
+- Prevents joining with taken position
+
+**Flow:**
+1. User enters Room ID + Name
+2. PositionSelector modal appears
+3. Fetches available positions from server
+4. User selects available position
+5. Confirms → Joins room at that position
+
+### ParticipantsList Component
+
+**Purpose:** Display all connected users with their positions
+
+**Features:**
+- Dropdown list (toggleable)
+- Shows current user (highlighted)
+- Shows remote users with positions
+- Indicates camera/screen sharing status
+- Position-aware labels (Window 1-3 or Screen Share)
+
+### ScreenShareOnlyGrid Component
+
+**Purpose:** Dedicated view for Position 4 (Display terminal)
+
+**Features:**
+- No camera controls
+- Only displays screen shares
+- Fullscreen single share or grid for multiple
+- Optimized for large display viewing
+
+**Behavior:**
+- Idle state: "Waiting for Screen Share"
+- 1 share: Fullscreen view
+- 2+ shares: Grid layout
 
 ## Redux-Saga Pattern
 
-**Critical Pattern**: Use `fork` for background tasks, not `call`.
-```typescript
+**Critical Pattern:** Use `fork` for background tasks, not `call`.
+```javascript
 function* handleStartCamera() {
-  // Get camera stream
-  const stream = yield call(getUserMedia);
-  
-  // Save to state
-  yield put(startCameraSuccess(stream));
-  
-  // Background task (non-blocking)
-  yield fork(handleIncomingCalls);  // ✅ CORRECT
-  
-  // This executes immediately
-  yield call(callExistingUsers, stream);
+    // Get camera stream
+    const stream = yield call(getUserMedia);
+
+    // Save to state
+    yield put(startCameraSuccess(stream));
+
+    // Background task (non-blocking)
+    yield fork(handleIncomingCalls);  // ✅ CORRECT
+
+    // This executes immediately
+    yield call(callExistingUsers, stream);
 }
 ```
 
-![Saga Flow](./images/saga-flow.png)
-
 **Why this matters:**
-```typescript
+```javascript
 // ❌ WRONG - blocks execution
 yield call(handleIncomingCalls);
 yield call(callExistingUsers, stream); // Never reached!
@@ -231,12 +323,10 @@ client/src/services/
 - Provide connection status
 
 **Key Methods:**
-```typescript
-connect(): Socket
-disconnect(): void
-emit(event: string, ...args): void
-on(event: string, callback): void
-```
+- `connect(): Socket`
+- `disconnect(): void`
+- `emit(event: string, ...args): void`
+- `on(event: string, callback): void`
 
 ### peer.ts - PeerJS Service
 
@@ -247,18 +337,16 @@ on(event: string, callback): void
 - Place outgoing calls
 
 **Key Methods:**
-```typescript
-initialize(userId: string): Promise<void>
-callPeer(userId: string, stream: MediaStream, type: 'camera' | 'screen'): MediaConnection
-destroy(): void
-```
+- `initialize(userId: string): Promise<void>`
+- `callPeer(userId: string, stream: MediaStream, type: 'camera' | 'screen'): MediaConnection`
+- `destroy(): void`
 
 ## Duck Pattern Organization
 
-Code organized using **Duck Pattern** - each module contains actions, reducer, and sagas:
+Code organized using Duck Pattern - each module contains actions, reducer, and sagas:
 ```
 client/src/ducks/
-├── room.ts      # Room management
+├── room.ts      # Room management + position tracking
 ├── media.ts     # Camera/microphone
 ├── screen.ts    # Screen sharing
 └── ui.ts        # UI state
@@ -270,53 +358,109 @@ client/src/ducks/
 - Scalable and maintainable
 
 **Example structure of a duck:**
-```typescript
+```javascript
 // room.ts
 
 // Action Types
 const JOIN_ROOM = 'room/JOIN_ROOM';
 const JOIN_ROOM_SUCCESS = 'room/JOIN_ROOM_SUCCESS';
+const SET_POSITION = 'room/SET_POSITION';
 
 // Action Creators
-export const joinRoom = (roomId, userId) => ({
-  type: JOIN_ROOM,
-  payload: { roomId, userId }
+export const joinRoom = (roomId, userId, position) => ({
+    type: JOIN_ROOM,
+    payload: { roomId, userId, position }
+});
+
+export const setPosition = (position) => ({
+    type: SET_POSITION,
+    payload: { position }
 });
 
 // Reducer
 export default function reducer(state = initialState, action) {
-  switch (action.type) {
-    case JOIN_ROOM_SUCCESS:
-      return { ...state, isJoined: true };
-    default:
-      return state;
-  }
+    switch (action.type) {
+        case JOIN_ROOM_SUCCESS:
+            return { ...state, isJoined: true };
+        case SET_POSITION:
+            return { ...state, selectedPosition: action.payload.position };
+        default:
+            return state;
+    }
 }
 
 // Sagas
 function* handleJoinRoom(action) {
-  // ... async logic
+    // ... async logic
 }
 
 export function* roomSaga() {
-  yield takeEvery(JOIN_ROOM, handleJoinRoom);
+    yield takeEvery(JOIN_ROOM, handleJoinRoom);
 }
+```
+
+## Position-Based Behavior
+
+### Position 1-3 (Conference Terminals)
+
+**Features:**
+- Camera access (getUserMedia)
+- Microphone access
+- Screen sharing capability
+- Full control panel
+- Participant list
+- Can view all streams
+
+**UI Components:**
+- VideoGrid (camera feeds)
+- Controls (camera/mic/screen/leave)
+- ParticipantsList
+- FullscreenVideo overlay
+
+### Position 4 (Screen Share Display)
+
+**Features:**
+- NO camera access
+- NO microphone access
+- Screen share viewing only
+- Simple leave button
+- Optimized display layout
+
+**UI Components:**
+- ScreenShareOnlyGrid
+- Simple Leave button
+- No Controls
+- No ParticipantsList
+
+**Conditional Rendering:**
+```javascript
+{room.selectedPosition === 4 ? (
+    <ScreenShareOnlyGrid />
+) : (
+    <>
+        <VideoGrid />
+        <Controls />
+        <ParticipantsList />
+    </>
+)}
 ```
 
 ## Scalability Analysis
 
 ### P2P Limitations
 
-**Connection formula**: `n × (n-1) / 2`
+Connection formula: `n × (n-1) / 2`
 
 - 3 users = 3 connections ✅
 - 5 users = 10 connections ✅
 - 10 users = 45 connections ⚠️
 - 20 users = 190 connections ❌
 
-**Bottleneck**: Client upload bandwidth
+**Current System:** Limited to 4 positions (3 active participants + 1 display), keeps P2P manageable.
 
-### Alternative Architectures
+**Bottleneck:** Client upload bandwidth
+
+### Alternative Architectures (For Larger Rooms)
 
 #### SFU (Selective Forwarding Unit)
 ```
@@ -327,7 +471,7 @@ User C ─→  ↑  ─→ User D
 - One upload per client
 - Server routes streams
 - Better for 10+ users
-- Technologies: mediasoup, Janus, Jitsi
+- **Technologies:** mediasoup, Janus, Jitsi
 
 #### MCU (Multipoint Control Unit)
 ```
@@ -339,16 +483,15 @@ Users ─→ MCU (mixing) ─→ Users
 - Best for large conferences
 - High server load
 
-![SFU vs MCU Comparison](./images/sfu-vs-mcu-comparison.png)
-
 ## Security Considerations
 
 ### Current Limitations
 
-1. **No authentication** - Anyone with Room ID can join
-2. **No HTTPS** (development) - Signaling not encrypted
-3. **No access control** - No room passwords
-4. **Public STUN servers** - Uses Google's public servers
+- ❌ No authentication - Anyone with Room ID can join
+- ❌ No HTTPS (development) - Signaling not encrypted
+- ❌ No access control - No room passwords
+- ❌ Public STUN servers - Uses Google's public servers
+- ❌ No position locking - Race condition possible
 
 ### Production Recommendations
 
@@ -357,7 +500,8 @@ Users ─→ MCU (mixing) ─→ Users
 3. **Add TURN server** - Use coturn or Twilio for NAT traversal
 4. **Rate limiting** - Prevent DoS on Socket.IO events
 5. **Room expiration** - Auto-delete inactive rooms
-6. **Participant limits** - Max 10-20 users per room
+6. **Position reservation** - Lock position for 5 seconds during join
+7. **Position validation** - Server-side double-check before join
 
 ### WebRTC Security
 
@@ -371,37 +515,37 @@ However, signaling server (Socket.IO) needs separate HTTPS protection.
 ## Performance Optimization
 
 ### Video Constraints
-```typescript
+```javascript
 const mediaConstraints = {
-  video: {
-    width: { ideal: 1280, max: 1920 },
-    height: { ideal: 720, max: 1080 },
-    frameRate: { ideal: 30, max: 30 }
-  },
-  audio: {
-    echoCancellation: true,
-    noiseSuppression: true,
-    autoGainControl: true
-  }
+    video: {
+        width: { ideal: 1280, max: 1920 },
+        height: { ideal: 720, max: 1080 },
+        frameRate: { ideal: 30, max: 30 }
+    },
+    audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true
+    }
 };
 ```
 
 ### Grid Calculation
 
 O(1) complexity for grid layout:
-```typescript
+```javascript
 Math.ceil(Math.sqrt(n))  // Optimal column count
 ```
 
 ### React Optimizations
-```typescript
+```javascript
 // Prevent unnecessary re-renders
 export const VideoTile = React.memo(VideoTileComponent);
 
 // Memoize selectors
 const selectAllVideoStreams = createSelector(
-  [selectUsers, selectLocalStreams],
-  (users, local) => [...local, ...users]
+    [selectUsers, selectLocalStreams],
+    (users, local) => [...local, ...users]
 );
 ```
 
@@ -413,10 +557,10 @@ const selectAllVideoStreams = createSelector(
 - Automatic fallback to lower resolution
 
 **Bundle Policy:**
-```typescript
+```javascript
 const rtcConfig = {
-  bundlePolicy: 'max-bundle',  // Reduce ports
-  rtcpMuxPolicy: 'require'      // Multiplex RTP/RTCP
+    bundlePolicy: 'max-bundle',  // Reduce ports
+    rtcpMuxPolicy: 'require'      // Multiplex RTP/RTCP
 };
 ```
 
@@ -454,20 +598,32 @@ const rtcConfig = {
 - **Declarative** - Easy to reason about
 - **Side Effects** - Centralized side effect management
 
+### Why Fixed Positions?
+
+- **Predictability** - Users know room capacity
+- **Conflict Prevention** - Pre-allocated positions avoid race conditions
+- **Physical Layout** - Maps to actual conference room setup
+- **Specialized Roles** - Position 4 optimized for display
+- **Scalability** - Limits P2P connections to manageable count
+
 ## File Structure Details
 
 ### Client Architecture
 ```
 client/src/
 ├── components/              # React components
-│   ├── App.tsx             # Root container
-│   ├── VideoGrid.tsx       # Grid layout manager
+│   ├── App.tsx             # Root container + routing logic
+│   ├── VideoGrid.tsx       # Grid layout (Pos 1-3)
 │   ├── VideoTile.tsx       # Individual video tile
+│   ├── ScreenShareOnlyGrid.tsx  # Grid for Position 4
+│   ├── PositionSelector.tsx     # Position selection modal
+│   ├── ParticipantsList.tsx     # User list sidebar
 │   ├── Controls.tsx        # Control panel
-│   └── FullscreenVideo.tsx # Fullscreen overlay
+│   ├── FullscreenVideo.tsx # Fullscreen overlay
+│   └── ScreenShare.tsx     # Screen share component
 │
 ├── ducks/                  # Redux modules
-│   ├── room.ts            # Room state management
+│   ├── room.ts            # Room + position management
 │   ├── media.ts           # Media devices management
 │   ├── screen.ts          # Screen sharing logic
 │   └── ui.ts              # UI state
@@ -477,23 +633,39 @@ client/src/
 │   └── peer.ts           # PeerJS client
 │
 ├── types/                # TypeScript definitions
-│   ├── room.ts
-│   ├── media.ts
-│   └── index.ts
+│   └── index.ts          # All type definitions
 │
-├── config.ts             # Configuration
+├── config.ts             # Configuration (ports, URLs)
 ├── store.ts              # Redux store setup
+├── rootSaga.ts           # Root saga combining all sagas
 └── index.tsx             # Application entry
 ```
 
 ### Server Architecture
 ```
 server/src/
-├── index.ts              # Server entry point
-├── types.ts              # TypeScript types
+├── index.ts              # Server entry point + dual server setup
+├── types.ts              # TypeScript types (Room, User, Events)
 └── handlers/             # Socket.IO handlers
-    ├── room.ts          # Room management
-    └── screen.ts        # Screen sharing
+    └── roomHandlers.ts  # Room + position management
+```
+
+## Server State Management
+
+In-memory storage (Map-based):
+```javascript
+// Room storage
+const rooms = new Map<string, Room>();
+
+// Socket → User mapping
+const socketToUser = new Map<string, { userId, roomId }>();
+
+interface Room {
+    id: string;
+    users: Set<string>;
+    screenSharingUserId: string | null;
+    userPositions: Map<string, number>;  // ← NEW: Position tracking
+}
 ```
 
 ## WebRTC Connection States
@@ -501,8 +673,8 @@ server/src/
 ### Connection Lifecycle
 ```
 new → checking → connected → completed
-                     ↓
-                  failed → closed
+         ↓
+      failed → closed
 ```
 
 **States:**
@@ -516,73 +688,123 @@ new → checking → connected → completed
 ### ICE Candidate Exchange
 ```
 User A                              User B
-  │                                   │
-  ├──Gather ICE candidates────────────│
-  │                                   │
-  ├──Send candidates via Socket.IO──►│
-  │                                   │
-  │◄─Send candidates via Socket.IO───┤
-  │                                   │
-  └──Select best candidate pair───────┤
-                    │
-              Connection!
+│                                   │
+├──Gather ICE candidates────────────│
+│                                   │
+├──Send candidates via Socket.IO──►│
+│                                   │
+│◄─Send candidates via Socket.IO───┤
+│                                   │
+└──Select best candidate pair───────┤
+                                    │
+                              Connection!
 ```
 
 **ICE Candidates types:**
-1. **Host** - Local IP (LAN only)
-2. **Server Reflexive** - Public IP via STUN
-3. **Relay** - Via TURN server (if NAT/firewall strict)
+- **Host** - Local IP (LAN only)
+- **Server Reflexive** - Public IP via STUN
+- **Relay** - Via TURN server (if NAT/firewall strict)
 
 ## Error Handling Strategy
 
 ### Connection Errors
-```typescript
+```javascript
 // Retry logic
 let retryCount = 0;
 const MAX_RETRIES = 3;
 
 socket.on('connect_error', () => {
-  if (retryCount < MAX_RETRIES) {
-    retryCount++;
-    setTimeout(() => socket.connect(), 2000);
-  } else {
-    dispatch(connectionFailed('Cannot connect to server'));
-  }
+    if (retryCount < MAX_RETRIES) {
+        retryCount++;
+        setTimeout(() => socket.connect(), 2000);
+    } else {
+        dispatch(connectionFailed('Cannot connect to server'));
+    }
 });
 ```
 
 ### Media Errors
-```typescript
+```javascript
 try {
-  const stream = await navigator.mediaDevices.getUserMedia(constraints);
+    const stream = await navigator.mediaDevices.getUserMedia(constraints);
 } catch (error) {
-  if (error.name === 'NotAllowedError') {
-    // User denied permission
-    showError('Please allow camera access');
-  } else if (error.name === 'NotFoundError') {
-    // No camera found
-    showError('No camera detected');
-  } else {
-    // Other error
-    showError('Cannot access camera');
-  }
+    if (error.name === 'NotAllowedError') {
+        showError('Please allow camera access');
+    } else if (error.name === 'NotFoundError') {
+        showError('No camera detected');
+    } else {
+        showError('Cannot access camera');
+    }
 }
 ```
 
-### WebRTC Errors
-```typescript
-peerConnection.addEventListener('connectionstatechange', () => {
-  if (peerConnection.connectionState === 'failed') {
-    // Try ICE restart
-    peerConnection.restartIce();
-  }
+### Room Errors
+```javascript
+socket.on('room-full', ({ message }) => {
+    dispatch(roomFullError(message));
+    // Show modal: "Room is full. Maximum participants: 4"
+});
+
+socket.on('position-taken', ({ message }) => {
+    dispatch(positionTakenError(message));
+    // Refresh available positions
 });
 ```
+
+### WebRTC Errors
+```javascript
+peerConnection.addEventListener('connectionstatechange', () => {
+    if (peerConnection.connectionState === 'failed') {
+        peerConnection.restartIce();
+    }
+});
+```
+
+## Configuration
+
+### Client Config (config.ts)
+```javascript
+export const SERVER_CONFIG = {
+    socketUrl: 'http://192.168.137.1:3001',
+
+    peerConfig: {
+        host: '192.168.137.1',
+        port: 3002,
+        path: '/peerjs'
+    }
+};
+```
+
+### Server Config (Environment Variables)
+```
+PORT=3001          # Socket.IO server port
+PEER_PORT=3002     # PeerJS server port
+```
+
+## Deployment Considerations
+
+### Local Network Setup
+
+Current configuration uses local network IP (192.168.137.1):
+- Suitable for LAN-only deployment
+- All clients must be on same network
+- No internet connectivity required
+- Conference room terminal setup
+
+### Production Deployment
+
+**Requirements:**
+1. Public domain/IP
+2. HTTPS with SSL certificates
+3. TURN server for NAT traversal
+4. Load balancing for multiple rooms
+5. Persistent storage for room state (Redis)
+6. Monitoring and logging
 
 ## References
 
 - [WebRTC API Documentation](https://developer.mozilla.org/en-US/docs/Web/API/WebRTC_API)
-- [Socket.IO Documentation](https://socket.io/docs/v4/)
-- [PeerJS Documentation](https://peerjs.com/docs.html)
+- [Socket.IO Documentation](https://socket.io/docs/)
+- [PeerJS Documentation](https://peerjs.com/docs/)
 - [Redux-Saga Documentation](https://redux-saga.js.org/)
 - [React Documentation](https://react.dev/)
